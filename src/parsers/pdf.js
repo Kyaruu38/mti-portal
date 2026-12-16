@@ -1,15 +1,19 @@
-// PDF text extraction via pdf.js (loaded from CDN through the importmap).
+// PDF text extraction via pdf.js (salinan lokal di vendor/, lewat importmap).
 // Provides text lines with rough layout so downstream parsers can work by name.
 
 let pdfjsLib = null;
+// Folder salinan pdf.js di repo ini, dihitung dari letak berkas ini sendiri
+// (src/parsers/), jadi tetap benar di GitHub Pages maupun di server lokal.
+const PDFJS_BASE = new URL('../../vendor/pdfjs-4.7.76/', import.meta.url).href;
 
 async function lib() {
   if (pdfjsLib) return pdfjsLib;
   pdfjsLib = await import('pdfjs-dist');
-  // Worker from the same CDN.
+  // Worker dari salinan lokal yang sama (vendor/), bukan CDN: worker dan
+  // pustakanya harus satu versi persis, dan CDN yang putus berarti semua baca
+  // PDF ikut mati walaupun portalnya sendiri kebuka.
   try {
-    pdfjsLib.GlobalWorkerOptions.workerSrc =
-      'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.7.76/build/pdf.worker.min.mjs';
+    pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_BASE + 'pdf.worker.min.mjs';
   } catch { /* ignore */ }
   return pdfjsLib;
 }
@@ -27,7 +31,7 @@ export async function itemTeks(fileOrBuffer) {
   const data = fileOrBuffer instanceof ArrayBuffer ? fileOrBuffer : await fileOrBuffer.arrayBuffer();
   const doc = await L.getDocument({
     data,
-    cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.7.76/cmaps/',
+    cMapUrl: PDFJS_BASE + 'cmaps/',
     cMapPacked: true,
   }).promise;
   const page = await doc.getPage(1);
@@ -61,7 +65,7 @@ export async function extractPdf(fileOrBuffer) {
     : await fileOrBuffer.arrayBuffer();
   const doc = await L.getDocument({
     data,
-    cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.7.76/cmaps/',
+    cMapUrl: PDFJS_BASE + 'cmaps/',
     cMapPacked: true,
   }).promise;
   const pages = [];
@@ -110,7 +114,7 @@ export async function renderThumb(fileOrBuf, maxW = 300) {
   const data = fileOrBuf instanceof ArrayBuffer ? fileOrBuf : await fileOrBuf.arrayBuffer();
   const doc = await L.getDocument({
     data,
-    cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.7.76/cmaps/',
+    cMapUrl: PDFJS_BASE + 'cmaps/',
     cMapPacked: true,
   }).promise;
   const page = await doc.getPage(1);

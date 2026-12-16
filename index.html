@@ -23,17 +23,22 @@
   <link rel="stylesheet" href="./src/styles/motion.css" />
   <link rel="stylesheet" href="./src/styles/print.css" />
 
-  <!-- No build step. Bare module specifiers resolve to CDN ESM builds.
-       Swap these for self-hosted copies if you prefer offline/air-gapped use. -->
+  <!-- No build step. Bare module specifiers resolve to copies of the
+       libraries that live IN THIS REPO (vendor/), not to a CDN.
+       16 Des 2026: esm.sh sempat tidak terjangkau dan upload Excel di Label
+       Request gagal ("Failed to fetch dynamically imported module"). Salinan
+       lokal ini di-host di server yang sama dengan portalnya: kalau portalnya
+       kebuka, library-nya pasti kebuka. Versinya sama persis dengan yang
+       dulu dipakai dari esm.sh; cara membuat ulangnya ada di vendor/README.md. -->
   <script type="importmap">
   {
     "imports": {
-      "@supabase/supabase-js": "https://esm.sh/@supabase/supabase-js@2.45.4",
-      "xlsx": "https://esm.sh/xlsx@0.18.5",
-      "pdf-lib": "https://esm.sh/pdf-lib@1.17.1",
-      "pdfjs-dist": "https://esm.sh/pdfjs-dist@4.7.76",
-      "jszip": "https://esm.sh/jszip@3.10.1",
-      "libarchive.js": "https://esm.sh/libarchive.js@2.0.2"
+      "@supabase/supabase-js": "./vendor/supabase/supabase-js-2.45.4.mjs",
+      "xlsx": "./vendor/xlsx/xlsx-0.18.5.mjs",
+      "pdf-lib": "./vendor/pdf-lib/pdf-lib-1.17.1.mjs",
+      "pdfjs-dist": "./vendor/pdfjs-4.7.76/pdf.min.mjs",
+      "jszip": "./vendor/jszip/jszip-3.10.1.mjs",
+      "libarchive.js": "./vendor/libarchive/libarchive-2.0.2.mjs"
     }
   }
   </script>
