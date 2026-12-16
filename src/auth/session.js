@@ -1,6 +1,6 @@
 import { setState, getState, toast } from '../core/store.js';
 import { makeUser, allowedScreens } from './roles.js';
-import { isConfigured, signIn, signOut, fetchMustChangePassword, currentSession } from '../core/supabase.js';
+import { isConfigured, signIn, signOut, fetchMustChangePassword, currentSession, getClient } from '../core/supabase.js';
 // seed.js diimpor DINAMIS di hydrate() — 15 KB fixture demo yang tidak pernah
 // dipakai selama Supabase terhubung, dan itu berarti selalu, di produksi.
 import { getPref, adoptServerPrefs } from '../core/prefs.js';
@@ -33,6 +33,12 @@ import { fetchPolaFoto, fetchPolaFotoVarian } from '../core/polaFotoApi.js';
 
 // Log in by username. Uses Supabase Auth when configured; otherwise a demo check.
 export async function login(username, password) {
+  sedangMasuk = true;
+  try { return await loginInti(username, password); }
+  finally { sedangMasuk = false; }
+}
+
+async function loginInti(username, password) {
   username = String(username || '').trim().toLowerCase();
   const user = makeUser(username);
   if (!user) { toast(t('login_bad')); return false; }
@@ -367,7 +373,9 @@ export async function refreshData() {
 }
 
 export async function logout() {
+  sedangKeluar = true;
   try { await signOut(); } catch { /* ignore */ }
+  finally { sedangKeluar = false; }
   // Module-level drafts live outside the store, so resetting state isn't enough
   // — a typed rejection reason survived logout into the next user's session.
   // resetErpDraft ikut: draf tarikan 采购申请 juga hidup di tingkat modul, dan
@@ -405,4 +413,52 @@ export async function logout() {
     // sama sekali tidak nyambung.
     erpTarikan: [], erpTarikanGagal: false,
   });
+}
+
+
+// ---------------------------------------------------------------------------
+// SATU SESI UNTUK SEMUA TAB, DAN SEMUA TAB TAHU KALAU SESINYA BERUBAH.
+//
+// Sesinya sekarang dipakai bersama lewat localStorage (core/supabase.js), dan
+// supabase-js meneruskan kejadian login/logout ke tab lain. Tanpa penjaga ini,
+// tab yang lain tetap menampilkan data orang yang sudah logout dan setiap
+// simpanannya ditolak server tanpa penjelasan, atau tab yang masih di layar
+// login tetap minta password padahal tab sebelah sudah masuk.
+//
+// Aturannya cuma dua, dan keduanya memuat ulang halaman supaya jalur boot
+// yang sudah teruji (restoreSession) yang mengerjakan sisanya:
+//   * SIGNED_OUT datang, tab ini sedang login, dan bukan tab ini yang logout
+//     -> muat ulang, mendarat di layar login.
+//   * SIGNED_IN datang, tab ini belum login, dan bukan tab ini yang sedang
+//     mengetik password -> muat ulang, sesinya dipungut.
+// Dipasang SESUDAH restore pertama selesai, supaya kejadian dari boot tab ini
+// sendiri tidak memicu muat ulang. Dan paling sering sekali per 10 detik untuk
+// jenis kejadian yang sama, supaya sesi yang rusak tidak membuat halaman berputar.
+let sedangMasuk = false;
+let sedangKeluar = false;
+let pantauTerpasang = false;
+
+export async function pantauTabLain() {
+  if (pantauTerpasang || !isConfigured()) return;
+  pantauTerpasang = true;
+  const c = await getClient();
+  if (!c) return;
+  // Penahannya PER JENIS kejadian. Satu penahan bersama pernah menelan logout
+  // yang datang 6 detik sesudah tab itu baru dimuat ulang karena login: tabnya
+  // tetap menampilkan data padahal sesinya sudah habis. Putaran yang perlu
+  // dicegah selalu kejadian yang SAMA berulang, jadi itu yang ditahan; dan
+  // yang tertahan dicoba lagi begitu jedanya lewat, bukan dibuang.
+  const perlu = ev => (ev === 'SIGNED_OUT' && !!getState().user && !sedangKeluar)
+                   || (ev === 'SIGNED_IN' && !getState().user && !sedangMasuk);
+  const muatUlang = ev => {
+    if (!perlu(ev)) return;
+    try {
+      const k = 'mti-portal-muat-ulang-' + ev;
+      const sisa = 10000 - (Date.now() - (Number(window.sessionStorage.getItem(k)) || 0));
+      if (sisa > 0) { setTimeout(() => muatUlang(ev), sisa + 50); return; }
+      window.sessionStorage.setItem(k, String(Date.now()));
+    } catch { /* tanpa penahan: tetap muat ulang */ }
+    location.reload();
+  };
+  c.auth.onAuthStateChange(ev => muatUlang(ev));
 }

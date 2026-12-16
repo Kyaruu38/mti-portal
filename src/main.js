@@ -6,7 +6,7 @@ import { getState, subscribe, setState } from './core/store.js';
 import { appShell } from './ui/layout.js';
 import { allowedScreens } from './auth/roles.js';
 import { isConfigured } from './core/supabase.js';
-import { restoreSession } from './auth/session.js';
+import { restoreSession, pantauTabLain } from './auth/session.js';
 import { getPref } from './core/prefs.js';
 import { t, tr } from './i18n/index.js';
 import { startUpdateWatch } from './core/updateCheck.js';
@@ -396,7 +396,7 @@ render();
 if (restoring) {
   restoreSession()
     .catch(e => { console.warn('Session restore failed', e); return false; })
-    .then(() => { restoring = false; setState({}); });
+    .then(() => { restoring = false; setState({}); pantauTabLain(); });
 }
 
 // Pengawas versi. Dimulai setelah render pertama, dan pemeriksaan pertamanya

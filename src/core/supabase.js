@@ -5,7 +5,6 @@
 import { SUPABASE_URL, SUPABASE_ANON_KEY, FEATURES } from '../config.js';
 
 let client = null;
-let initTried = false;
 
 export function isConfigured() { return FEATURES.useSupabase; }
 
@@ -16,51 +15,124 @@ export function isConfigured() { return FEATURES.useSupabase; }
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // ---------------------------------------------------------------------------
-// WHERE THE AUTH TOKEN LIVES — sessionStorage, and ONLY the auth token.
+// WHERE THE AUTH TOKEN LIVES — localStorage, shared by the tabs that are open.
 //
-// This was persistSession:false, which kept the token in a JS variable and
-// nowhere else. Correct for secrecy, and the reason every F5 landed on the
-// login screen: a page reload throws away the whole JS heap, so there was
-// nothing left to prove who you were.
+// Riwayat singkat, karena tiap langkahnya ada alasannya:
+//   1. persistSession:false — token cuma di memori, jadi F5 = login lagi.
+//   2. sessionStorage — F5 aman, menutup tab/jendela mengakhiri sesi, tidak
+//      ada yang tertinggal untuk orang berikutnya di PC kantor yang dipakai
+//      bergantian. Tapi sessionStorage itu PER TAB: buka tab baru = login lagi,
+//      dan itu yang dikeluhkan (16 Des 2026: "1 browser udah login, tab baru
+//      gausah login lg").
+//   3. Sekarang: localStorage, supaya semua tab di browser yang sama memakai
+//      SATU sesi. supabase-js sendiri mendukung ini: satu kunci, refresh token
+//      diatur bergiliran antartab, logout di satu tab terdengar di tab lain.
 //
-// sessionStorage, not localStorage, and the difference is the point:
-//   * refresh (F5, Ctrl+F5, or the browser reloading the tab) KEEPS you in;
-//   * closing the tab, or the window, ends the session — nothing is left on
-//     the machine for the next person who opens the browser.
-// localStorage would survive that too, which on a shared office PC is exactly
-// what you do not want.
+// Yang DIJAGA dari langkah 2: login tidak boleh hidup lebih lama dari tab
+// portal yang terbuka. localStorage bertahan walaupun browser ditutup, jadi
+// waktu tab baru dibuka, token lama cuma DIPAKAI kalau salah satu ini benar:
+//   * tab ini sendiri sudah pernah memuat portal (F5, Ctrl+F5, tab yang
+//     dipulihkan browser) — ditandai di sessionStorage tab ini;
+//   * ada tab portal lain yang masih terbuka dan menjawab sapaan lewat
+//     BroadcastChannel dalam 400 ms.
+// Kalau dua-duanya tidak, artinya semua tab portal sudah ditutup: tokennya
+// dibuang dan yang membuka harus login. Persis aturan lama, cuma sekarang
+// berlaku per BROWSER, bukan per tab.
 //
-// The store's no-storage rule is unchanged: not one row of PO, supplier, PRF
-// or PPKEK data is written here. What is stored is the same JWT + refresh
-// token the browser would otherwise hold in memory, and it still buys nothing
-// on its own — every read and write goes through RLS, which resolves the role
-// from the profiles table server-side, not from anything in this token.
-function authStorage() {
-  try {
-    const k = '__mti_probe__';
-    window.sessionStorage.setItem(k, '1');
-    window.sessionStorage.removeItem(k);
-    return window.sessionStorage;
-  } catch {
-    // Private mode, storage disabled by policy, or an embedded webview. Fall
-    // back to memory — the app then behaves exactly as it did before this
-    // change (refresh logs you out) rather than failing to start.
-    console.warn('sessionStorage unavailable — session will not survive refresh.');
-    const mem = new Map();
-    return {
-      getItem: k => (mem.has(k) ? mem.get(k) : null),
-      setItem: (k, v) => mem.set(k, String(v)),
-      removeItem: k => mem.delete(k),
-    };
-  }
+// Tetap cuma token auth yang disimpan. Tidak satu baris pun data PO, supplier,
+// PRF atau PPKEK ditulis ke sini, dan token ini sendiri tidak memberi apa-apa
+// tanpa RLS, yang menentukan peran dari tabel profiles di server.
+const KUNCI_AUTH = 'mti-portal-auth';
+const PENANDA_TAB = 'mti-portal-tab-hidup';   // sessionStorage: tab ini pernah memuat portal
+const KANAL_TAB = 'mti-portal-tab';
+const ID_TAB = Math.random().toString(36).slice(2) + Date.now().toString(36);
+
+function penyimpananMemori() {
+  const mem = new Map();
+  return {
+    getItem: k => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: k => mem.delete(k),
+  };
 }
 
+// Tab yang hidup menjawab sapaan tab baru. Sapaan dari tab ini sendiri
+// diabaikan: BroadcastChannel mengirim ke SEMUA objek bernama sama, termasuk
+// yang ada di tab pengirim.
+let penjawabTerpasang = false;
+function pasangPenjawab() {
+  if (penjawabTerpasang) return;
+  penjawabTerpasang = true;
+  try {
+    const k = new BroadcastChannel(KANAL_TAB);
+    k.onmessage = e => {
+      const d = e.data || {};
+      if (d.tanya && d.dari !== ID_TAB) k.postMessage({ jawab: true, untuk: d.dari });
+    };
+  } catch { /* browser tanpa BroadcastChannel: tab baru selalu minta login */ }
+}
+
+function adaTabLain(ms = 400) {
+  return new Promise(selesai => {
+    let k;
+    try { k = new BroadcastChannel(KANAL_TAB); } catch { return selesai(false); }
+    const batas = setTimeout(() => { k.close(); selesai(false); }, ms);
+    k.onmessage = e => {
+      const d = e.data || {};
+      if (d.jawab && d.untuk === ID_TAB) { clearTimeout(batas); k.close(); selesai(true); }
+    };
+    k.postMessage({ tanya: true, dari: ID_TAB });
+  });
+}
+
+async function authStorage() {
+  let ls;
+  try {
+    ls = window.localStorage;
+    ls.setItem('__mti_probe__', '1');
+    ls.removeItem('__mti_probe__');
+  } catch {
+    // Private mode, storage disabled by policy, or an embedded webview. Fall
+    // back to memory — refresh logs you out, but the app still starts.
+    console.warn('localStorage unavailable — session will not survive refresh.');
+    return penyimpananMemori();
+  }
+  let ss = null;
+  try { ss = window.sessionStorage; } catch { /* tanpa penanda tab: diperlakukan sebagai tab baru */ }
+
+  const tabLama = !!(ss && ss.getItem(PENANDA_TAB));
+  if (!tabLama && !(await adaTabLain())) ls.removeItem(KUNCI_AUTH);
+
+  // Pindahan dari versi sessionStorage (v31.3 ke bawah): tab yang sedang login
+  // waktu portal diperbarui tidak perlu login ulang. Token yang sudah ada di
+  // localStorage (dari tab lain) menang, karena dialah yang paling baru.
+  try {
+    const lama = ss && ss.getItem(KUNCI_AUTH);
+    if (lama) {
+      if (!ls.getItem(KUNCI_AUTH)) ls.setItem(KUNCI_AUTH, lama);
+      ss.removeItem(KUNCI_AUTH);
+    }
+    if (ss) ss.setItem(PENANDA_TAB, '1');
+  } catch { /* abaikan */ }
+
+  pasangPenjawab();
+  return ls;
+}
+
+// Satu janji untuk semua pemanggil. Dulu `initTried` membuat pemanggil KEDUA
+// yang datang sebelum yang pertama selesai menerima null, dan sekarang jedanya
+// lebih panjang (sapaan antartab sampai 400 ms).
+let janjiClient = null;
 export async function getClient() {
   if (!isConfigured()) return null;
-  if (client || initTried) return client;
-  initTried = true;
+  if (client) return client;
+  if (!janjiClient) janjiClient = buatClient();
+  return janjiClient;
+}
+
+async function buatClient() {
   try {
-    // Loaded from CDN via importmap (see index.html).
+    // Salinan lokal lewat importmap (vendor/, lihat index.html).
     const { createClient } = await import('@supabase/supabase-js');
     client = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       auth: {
@@ -70,8 +142,8 @@ export async function getClient() {
         // the URL to detect — and leaving it on would make the router's own
         // #/screen hash something the auth library tries to interpret.
         detectSessionInUrl: false,
-        storageKey: 'mti-portal-auth',
-        storage: authStorage(),
+        storageKey: KUNCI_AUTH,
+        storage: await authStorage(),
       },
     });
     return client;
